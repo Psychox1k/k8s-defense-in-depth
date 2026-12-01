@@ -62,8 +62,8 @@ moves, the scope of the beta shrinks (see the cut line), the final deadline does
 
 | Week | Window | Stage | Result |
 |---|---|---|---|
-| 3 | 9-15 Nov | 1.2 pinned images, attacker pod, rate limiting | `v0.3-layer1` |
-| 4 | 16-22 Nov | 1.3 Loki + Grafana, WAF dashboard | `v0.4-observability` |
+| 3 | 9-15 Nov | 1.2 pinned images, attacker pod, rate limiting | `v0.3-layer1` (done) |
+| 4 | 16-22 Nov | 1.3 Loki + Grafana, WAF dashboard; Falco eBPF pre-check | `v0.4-observability` |
 | 5 | 23-29 Nov | 2.2 NetworkPolicy, 2.1 Falco | `v0.5-runtime` |
 | 6 | 30 Nov-6 Dec | 3.3a Suricata on k3d, dashboard with all layers | `v0.6-network` |
 | 7 | 7-13 Dec | 4.1 responder core, 4.2a block IP + Telegram | demo works |
@@ -77,8 +77,8 @@ Decisions for the beta (all revisited after it):
 - Juice Shop is the only target. The own vulnerable API comes after the beta.
 
 Risks and the cut line:
-- Falco needs eBPF support in the OrbStack VM. Check it at the start of week 5 (one hour). If it does
-  not work, Falco moves to AWS and the beta shows two layers plus NetworkPolicy.
+- Falco needs eBPF support in the OrbStack VM. Check it already in week 4 (one hour), so that week 5
+  starts with a known answer. If it does not work, Falco moves to AWS and the beta shows two layers plus NetworkPolicy.
 - Suricata on k3d is the least certain part. If by 1 December the responder core is not started,
   Suricata moves after the beta first.
 - The responder is never cut: even with WAF events only, it is the part that makes the system "automatic".
@@ -109,7 +109,7 @@ Thesis chapters are written alongside the work, not at the end: each stage below
 ## Phase 1. Application layer
 
 Learn: how CRS works (anomaly scoring, paranoia levels, rule exclusions), nginx configuration,
-Helm, log pipelines.
+log pipelines (Alloy, Loki, LogQL), ServiceAccounts and RBAC.
 
 ### 1.1 WAF tuning - `feat/waf-tuning` (done, `v0.2-waf-tuning`)
 - [x] `make stop` / `make start`; `waf-log.sh` fails loudly when kubectl does not work
@@ -117,21 +117,29 @@ Helm, log pipelines.
 - Demo: false positive gone, attacks still blocked.
 - Thesis: WAF and OWASP CRS section.
 
-### 1.2 Pinned images, attacker pod, rate limiting - `feat/rate-limit` (beta, week 3)
+### 1.2 Pinned images, attacker pod, rate limiting - `feat/rate-limit` (done, `v0.3-layer1`)
 - [x] Verify which image env variables apply (checked against the image sources; `PROXY` does not
       exist for nginx, `PARANOIA` is deprecated in favour of `BLOCKING_PARANOIA` and `DETECTION_PARANOIA`)
-- [ ] Pin images to digests (`make pin`) instead of `latest`
-- [ ] Attacker pod in the cluster; `make attack` runs from it, so the WAF sees a real client IP
-- [ ] nginx `limit_req` on the login endpoint (ConfigMap `waf-rate-limit`)
-- [ ] Brute force case in `attack-demo.sh`: direct (not throttled) vs through the WAF (HTTP 429)
+- [x] Pin images to digests (`make pin`) instead of `latest`
+- [x] Attacker pod in the cluster; `make attack` runs from it, so the WAF sees a real client IP
+- [x] nginx `limit_req` on the login endpoint (ConfigMap `waf-rate-limit`)
+- [x] Brute force case in `attack-demo.sh`: direct (not throttled) vs through the WAF (HTTP 429)
 - Demo: brute force throttled, attacker pod IP visible in the WAF log.
 - Thesis: rate limiting and the role of the client IP.
 - Later, on AWS: `externalTrafficPolicy: Local` or PROXY protocol to keep the client IP behind a load balancer.
 
 ### 1.3 Observability - `feat/observability` (beta, week 4)
-- [ ] Loki + Grafana (+ log collector) via Helm in a `monitoring` namespace, small resource limits
-- [ ] WAF JSON audit log parsed into Loki with labels (rule id, client IP, status)
-- [ ] Grafana dashboard: blocked requests over time, top rules, top IPs, 429 count
+- [ ] Loki, Grafana Alloy (log collector) and Grafana in a `monitoring` namespace, small resource limits.
+      Plain manifests in `k8s/monitoring/`, not Helm: the same `kubectl apply` and `make pin` workflow as
+      the rest of the lab, and every object is visible. Helm is introduced with Falco (stage 2.1).
+- [ ] Alloy reads pod logs through the Kubernetes API with a least-privilege Role (pods and pods/log
+      in `defense-lab` only)
+- [ ] WAF audit entries labelled `log_type="audit"`; JSON fields (client IP, status, rule id) are
+      extracted at query time with LogQL, so Loki keeps few labels
+- [ ] Grafana dashboard as code (`k8s/monitoring/dashboards/waf-overview.json`): events over time by
+      status, 403/429/401 counters, top source IPs, top CRS rules, latest events
+- [ ] `make monitoring-up`, `make grafana`
+- [ ] Falco pre-check: does eBPF work in the OrbStack VM (decides the plan for week 5)
 - Demo: run `make attack`, events appear on the dashboard. Tag `v0.4-observability`.
 - Thesis: chapter 1 (introduction, goal, scope).
 

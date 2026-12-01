@@ -38,7 +38,8 @@ Experiment configurations: (1) no protection, (2) WAF only, (3) WAF + Suricata,
 ## Tech stack
 
 - Kubernetes: k3s on AWS EC2 Graviton (ARM); k3d on OrbStack locally
-- IaC: Terraform (AWS), Ansible (node configuration), Helm
+- IaC: Terraform (AWS), Ansible (node configuration), Helm (from the Falco stage on)
+- Observability: Loki, Grafana Alloy (collector), Grafana, as plain manifests in `k8s/monitoring/`
 - Security: ModSecurity/Coraza + OWASP CRS, Suricata, Falco, Cilium, kube-bench
 - Code: Python 3.12+, FastAPI, Pandas, Matplotlib, pytest; Bash for lab automation
 - Targets: OWASP Juice Shop, plus a deliberately vulnerable FastAPI app (planned)
@@ -50,6 +51,7 @@ Experiment configurations: (1) no protection, (2) WAF only, (3) WAF + Suricata,
 k8s/base/      namespace and the vulnerable application (apply order is by filename prefix)
 k8s/waf/       nginx + ModSecurity + CRS (waf.yaml, exclusions.yaml, rate-limit.yaml)
 k8s/attacker/  attacker pod (curl) inside the cluster, source of lab attacks
+k8s/monitoring/  Loki, Alloy, Grafana (namespace monitoring); dashboards/ holds Grafana dashboards as JSON
 scripts/       check-prereqs.sh, attack-demo.sh, waf-log.sh, pin_images.py; later: lab-up/down, experiments, cost guard
 terraform/     AWS infrastructure (planned)
 ansible/       node configuration (planned)
@@ -67,6 +69,8 @@ make logs          # requests matched by the WAF with the CRS rules that fired (
 make waf-reload    # apply WAF config changes and restart the WAF pod
 make pin           # pin container images in k8s/ to digests (make pin-check lists unpinned ones)
 make status        # pods and services
+make monitoring-up # Loki + Alloy + Grafana (make monitoring-reload after config changes)
+make grafana       # port-forward Grafana to http://localhost:3000
 make stop / start  # pause and resume the lab (frees RAM, keeps the cluster)
 make down          # delete the cluster
 ```
@@ -114,12 +118,15 @@ make down          # delete the cluster
 - Done: week 1 (tag `v0.1-layer1`): repository structure, local k3d cluster, Juice Shop,
   Layer 1 (nginx + ModSecurity + CRS), attack demo, WAF log parser.
   Week 2 (tag `v0.2-waf-tuning`): socket.io false positive fixed with a narrow exclusion, `make stop/start`.
+  Week 3 (tag `v0.3-layer1`): images pinned to digests, attacker pod, rate limiting on login.
 - Known issues: requests from the Mac (port-forward or load balancer) reach the WAF with the node IP,
   not the client IP (attacks from the attacker pod do not have this problem); the app is reachable
   bypassing the WAF until NetworkPolicy (stage 2.2); the audit log is RelevantOnly (matched rules and
   4xx/5xx responses).
-- Now: stage 1.2, branch `feat/rate-limit` (pinned images, attacker pod, rate limiting). Beta target
+- Now: stage 1.3, branch `feat/observability` (Loki, Alloy, Grafana, WAF dashboard). Beta target
   15 December, weekly plan in `docs/ROADMAP.md`.
+- Dashboards are edited in the Grafana UI, exported as JSON and saved to `k8s/monitoring/dashboards/`;
+  the provisioned copy in Grafana is read-only.
 
 (Update this section at the end of every working session.)
 
