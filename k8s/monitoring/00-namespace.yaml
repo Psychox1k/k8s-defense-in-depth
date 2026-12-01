@@ -1,0 +1,8 @@
+# Observability stack (Loki, Alloy, Grafana) lives in its own namespace,
+# separate from the lab that is being attacked.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    purpose: observability
