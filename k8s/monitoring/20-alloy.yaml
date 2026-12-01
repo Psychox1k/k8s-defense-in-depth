@@ -1,0 +1,183 @@
+# Grafana Alloy: log collector (stage 1.3).
+#
+# It asks the Kubernetes API for the pods in the defense-lab namespace, follows their
+# logs (the same data `kubectl logs` shows) and pushes them to Loki. Reading logs through
+# the API means no access to the node filesystem is needed, so one small Deployment is enough.
+#
+# RBAC: Alloy runs under its own ServiceAccount. A Role in defense-lab lets it read pods and
+# their logs there and nothing else (least privilege). More namespaces are added later with
+# more Role + RoleBinding pairs.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloy
+  namespace: monitoring
+  labels:
+    app: alloy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: alloy-log-reader
+  namespace: defense-lab
+  labels:
+    app: alloy
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: alloy-log-reader
+  namespace: defense-lab
+  labels:
+    app: alloy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: alloy-log-reader
+subjects:
+  - kind: ServiceAccount
+    name: alloy
+    namespace: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-config
+  namespace: monitoring
+  labels:
+    app: alloy
+data:
+  config.alloy: |
+    // Pipeline: discover pods -> name the labels -> follow logs -> classify -> send to Loki.
+
+    // 1. Find the pods of the lab namespace through the Kubernetes API.
+    discovery.kubernetes "pods" {
+      role = "pod"
+
+      namespaces {
+        names = ["defense-lab"]
+      }
+    }
+
+    // 2. Turn Kubernetes metadata into the labels we want to see in Loki.
+    discovery.relabel "pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label  = "container"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app"]
+        target_label  = "app"
+      }
+    }
+
+    // 3. Follow the logs of those pods.
+    loki.source.kubernetes "pods" {
+      targets    = discovery.relabel.pods.output
+      forward_to = [loki.process.classify.receiver]
+    }
+
+    // 4. Mark ModSecurity audit entries (JSON lines) so dashboards can select them cheaply.
+    //    Everything else (nginx access log, application output) stays log_type="app".
+    //    The JSON itself is not unpacked here: fields are extracted at query time in Grafana.
+    loki.process "classify" {
+      forward_to = [loki.write.loki.receiver]
+
+      stage.static_labels {
+        values = {
+          log_type = "app",
+        }
+      }
+
+      stage.match {
+        selector = `{app="waf"} |= "{\"transaction\":"`
+
+        stage.static_labels {
+          values = {
+            log_type = "audit",
+          }
+        }
+      }
+    }
+
+    // 5. Send to Loki.
+    loki.write "loki" {
+      endpoint {
+        url = "http://loki.monitoring.svc:3100/loki/api/v1/push"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloy
+  namespace: monitoring
+  labels:
+    app: alloy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: alloy
+  template:
+    metadata:
+      labels:
+        app: alloy
+    spec:
+      serviceAccountName: alloy
+      containers:
+        - name: alloy
+          image: grafana/alloy@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189  # pinned from grafana/alloy:v1.22.0 on 2026-12-01
+          args:
+            - run
+            - /etc/alloy/config.alloy
+            - --storage.path=/var/lib/alloy/data
+            - --server.http.listen-addr=0.0.0.0:12345
+          ports:
+            - containerPort: 12345
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 12345
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/alloy/data
+      volumes:
+        - name: config
+          configMap:
+            name: alloy-config
+        - name: data
+          emptyDir: {}
