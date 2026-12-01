@@ -1,7 +1,9 @@
 CLUSTER   ?= defense
 NAMESPACE ?= defense-lab
+GRAFANA_PORT ?= 3000
 
-.PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop stop start down
+.PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
+	monitoring-up monitoring-reload monitoring-down grafana stop start down
 
 help: ## show available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -38,9 +40,11 @@ pf: ## port-forward the app directly on :8081 (for the no-WAF comparison from th
 		sleep 2; echo "port-forward started on :8081"; \
 	fi
 
-pf-stop: ## stop the direct port-forward
+pf-stop: ## stop the port-forwards (app and Grafana)
 	@if [ -f .pf.pid ]; then kill $$(cat .pf.pid) 2>/dev/null || true; rm -f .pf.pid; fi
 	@pkill -f "port-forward svc/juiceshop" 2>/dev/null || true
+	@if [ -f .pf-grafana.pid ]; then kill $$(cat .pf-grafana.pid) 2>/dev/null || true; rm -f .pf-grafana.pid; fi
+	@pkill -f "port-forward svc/grafana" 2>/dev/null || true
 
 attack: ## run the demo attacks from the attacker pod, directly and through the WAF
 	@MODE=cluster NAMESPACE=$(NAMESPACE) bash scripts/attack-demo.sh
@@ -60,8 +64,38 @@ pin-check: ## list images that are not pinned to a digest
 logs: ## show requests matched by the WAF with the CRS rules that fired
 	@NAMESPACE=$(NAMESPACE) bash scripts/waf-log.sh
 
-status: ## show pods and services
+status: ## show pods and services (lab and monitoring)
 	kubectl -n $(NAMESPACE) get pods,svc
+	@kubectl get namespace monitoring >/dev/null 2>&1 && kubectl -n monitoring get pods,svc || true
+
+monitoring-up: ## deploy Loki, Alloy and Grafana into the monitoring namespace
+	kubectl apply -f k8s/monitoring/00-namespace.yaml
+	kubectl -n monitoring create configmap grafana-dashboards \
+		--from-file=k8s/monitoring/dashboards/ --dry-run=client -o yaml | kubectl apply -f -
+	kubectl apply -f k8s/monitoring/
+	kubectl -n monitoring rollout status deploy/loki --timeout=180s
+	kubectl -n monitoring rollout status deploy/alloy --timeout=120s
+	kubectl -n monitoring rollout status deploy/grafana --timeout=180s
+	@echo "Monitoring is up. Open Grafana with: make grafana"
+
+monitoring-reload: ## apply monitoring config changes and restart Loki, Alloy and Grafana
+	@$(MAKE) --no-print-directory monitoring-up
+	kubectl -n monitoring rollout restart deploy/loki deploy/alloy deploy/grafana
+	kubectl -n monitoring rollout status deploy/loki --timeout=180s
+	kubectl -n monitoring rollout status deploy/alloy --timeout=120s
+	kubectl -n monitoring rollout status deploy/grafana --timeout=180s
+
+monitoring-down: ## remove the monitoring stack (collected logs are deleted)
+	kubectl delete -f k8s/monitoring/ --ignore-not-found
+
+grafana: ## port-forward Grafana to http://localhost:3000
+	@if [ -f .pf-grafana.pid ] && kill -0 $$(cat .pf-grafana.pid) 2>/dev/null; then \
+		echo "Grafana port-forward already running"; \
+	else \
+		kubectl -n monitoring port-forward svc/grafana $(GRAFANA_PORT):3000 >/dev/null 2>&1 & echo $$! > .pf-grafana.pid; \
+		sleep 2; \
+	fi
+	@echo "Grafana: http://localhost:$(GRAFANA_PORT)  (opens on the WAF overview dashboard)"
 
 stop: pf-stop ## pause the lab: frees RAM, keeps the cluster
 	k3d cluster stop $(CLUSTER)

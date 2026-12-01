@@ -1,5 +1,6 @@
 .DS_Store
 .pf.pid
+.pf-grafana.pid
 
 # Terraform
 .terraform/
