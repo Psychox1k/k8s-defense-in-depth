@@ -92,16 +92,21 @@ if [ "$MODE" = "cluster" ]; then
   fi
 fi
 
-for target in "$DIRECT" "$WAF"; do
-  if ! reachable "$target"; then
-    echo "${RED}Cannot reach $target (mode: $MODE).${RESET} Did you run 'make up'?"
-    exit 1
-  fi
-done
+
+if ! reachable "$WAF"; then
+  echo "${RED}Cannot reach $WAF (mode: $MODE).${RESET} Did you run 'make up'?"
+  exit 1
+fi
+
+if ! reachable "$DIRECT"; then
+  echo "${YELLOW}Direct access to $DIRECT is blocked (NetworkPolicy?).${RESET}"
+  echo
+fi
 
 verdict() {
   # $1 = http code, $2 = "attack" or "normal"
   case "$2:$1" in
+    *:000)      printf '%sBLOCKED BY NETWORK (%s)%s' "$GREEN" "$1" "$RESET" ;;
     attack:403) printf '%sBLOCKED (%s)%s' "$GREEN" "$1" "$RESET" ;;
     attack:*)   printf '%sPASSED THROUGH (%s)%s' "$RED" "$1" "$RESET" ;;
     normal:403) printf '%sFALSE POSITIVE (%s)%s' "$YELLOW" "$1" "$RESET" ;;
@@ -116,7 +121,9 @@ code_summary() {
 
 verdict_brute() {
   summary=$(code_summary "$1")
-  if printf '%s\n' "$1" | grep -qx '429'; then
+  if ! printf '%s\n' "$1" | grep -qvx '000'; then
+    printf '%sBLOCKED BY NETWORK (%s)%s' "$GREEN" "$summary" "$RESET"
+  elif printf '%s\n' "$1" | grep -qx '429'; then
     printf '%sTHROTTLED (%s)%s' "$GREEN" "$summary" "$RESET"
   else
     printf '%sNOT THROTTLED (%s)%s' "$RED" "$summary" "$RESET"

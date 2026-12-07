@@ -159,10 +159,13 @@ log pipelines (Alloy, Loki, LogQL), ServiceAccounts and RBAC.
 
 Learn: eBPF basics, Falco rules, NetworkPolicy, CNI and Cilium, Kubernetes RBAC and service accounts.
 
-### 2.2 NetworkPolicy - `feat/netpol` (beta, week 5)
-- [ ] Default deny in `defense-lab`, explicit allows (attacker -> WAF, WAF -> app, monitoring)
-- [ ] The app accepts traffic only from the WAF (closes the WAF bypass)
-- [ ] Check that the k3s built-in network policy controller enforces the rules
+### 2.2 NetworkPolicy - `feat/netpol` (done)
+- [x] Default deny ingress in `defense-lab`, explicit allows (anyone -> WAF on 8080, WAF -> app on 3000).
+      Monitoring needs no allow: Alloy reads logs through the API server and kubelet, not the pod network
+- [x] The app accepts traffic only from the WAF (closes the WAF bypass)
+- [x] Check that the k3s built-in network policy controller enforces the rules
+- [x] `attack-demo.sh` reports network blocks; `make netpol-on` / `make netpol-off`, policies on by default in `make up`
+- [ ] Optional: restrict egress of the attacker pod (allow DNS and the WAF only)
 - Demo: request from the attacker pod straight to `juiceshop:3000` is blocked, through the WAF it works.
 - Thesis: IDS/IPS, WAF and runtime security theory.
 

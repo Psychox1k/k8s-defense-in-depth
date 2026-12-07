@@ -3,10 +3,15 @@ NAMESPACE ?= defense-lab
 GRAFANA_PORT ?= 3000
 
 .PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
-	monitoring-up monitoring-reload monitoring-down grafana stop start down
+	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down
+
+##@ Lab lifecycle
 
 help: ## show available targets
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
+	@awk 'BEGIN {FS = ":.*## "} \
+		/^[a-z-]+:.*## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2} \
+		/^##@ / {printf "\n\033[1m%s\033[0m\n", substr($$0, 5)}' $(MAKEFILE_LIST)
+	@echo
 
 check: ## verify local prerequisites
 	@bash scripts/check-prereqs.sh
@@ -27,24 +32,21 @@ up: check ## create cluster, deploy app, WAF and attacker pod, open direct port-
 	@echo "Ready. Attacks run from inside the cluster: make attack"
 	@echo "From the Mac: through WAF http://localhost:8080  Direct: http://localhost:8081"
 
-waf-reload: ## apply WAF config changes (exclusions, rate limit, env) and restart the WAF pod
-	kubectl apply -f k8s/waf/
-	kubectl -n $(NAMESPACE) rollout restart deploy/waf
-	kubectl -n $(NAMESPACE) rollout status deploy/waf --timeout=120s
+status: ## show pods and services (lab and monitoring)
+	kubectl -n $(NAMESPACE) get pods,svc
+	@kubectl get namespace monitoring >/dev/null 2>&1 && kubectl -n monitoring get pods,svc || true
 
-pf: ## port-forward the app directly on :8081 (for the no-WAF comparison from the Mac)
-	@if [ -f .pf.pid ] && kill -0 $$(cat .pf.pid) 2>/dev/null; then \
-		echo "port-forward already running"; \
-	else \
-		kubectl -n $(NAMESPACE) port-forward svc/juiceshop 8081:3000 >/dev/null 2>&1 & echo $$! > .pf.pid; \
-		sleep 2; echo "port-forward started on :8081"; \
-	fi
+stop: pf-stop ## pause the lab: frees RAM, keeps the cluster
+	k3d cluster stop $(CLUSTER)
 
-pf-stop: ## stop the port-forwards (app and Grafana)
-	@if [ -f .pf.pid ]; then kill $$(cat .pf.pid) 2>/dev/null || true; rm -f .pf.pid; fi
-	@pkill -f "port-forward svc/juiceshop" 2>/dev/null || true
-	@if [ -f .pf-grafana.pid ]; then kill $$(cat .pf-grafana.pid) 2>/dev/null || true; rm -f .pf-grafana.pid; fi
-	@pkill -f "port-forward svc/grafana" 2>/dev/null || true
+start: ## resume a paused lab
+	k3d cluster start $(CLUSTER)
+	@$(MAKE) --no-print-directory up
+
+down: pf-stop ## delete the cluster completely
+	k3d cluster delete $(CLUSTER)
+
+##@ Attacks
 
 attack: ## run the demo attacks from the attacker pod, directly and through the WAF
 	@MODE=cluster NAMESPACE=$(NAMESPACE) bash scripts/attack-demo.sh
@@ -55,18 +57,17 @@ attack-local: ## same attacks, sent from the Mac through the port-forwards
 attacker-shell: ## open a shell in the attacker pod
 	kubectl -n $(NAMESPACE) exec -it deploy/attacker -- sh
 
-pin: ## pin all container images in k8s/ to digests (pulls them, needs Docker)
-	@python3 scripts/pin_images.py
-
-pin-check: ## list images that are not pinned to a digest
-	@python3 scripts/pin_images.py --check
-
 logs: ## show requests matched by the WAF with the CRS rules that fired
 	@NAMESPACE=$(NAMESPACE) bash scripts/waf-log.sh
 
-status: ## show pods and services (lab and monitoring)
-	kubectl -n $(NAMESPACE) get pods,svc
-	@kubectl get namespace monitoring >/dev/null 2>&1 && kubectl -n monitoring get pods,svc || true
+##@ WAF
+
+waf-reload: ## apply WAF config changes (exclusions, rate limit, env) and restart the WAF pod
+	kubectl apply -f k8s/waf/
+	kubectl -n $(NAMESPACE) rollout restart deploy/waf
+	kubectl -n $(NAMESPACE) rollout status deploy/waf --timeout=120s
+
+##@ Monitoring
 
 monitoring-up: ## deploy Loki, Alloy and Grafana into the monitoring namespace
 	kubectl apply -f k8s/monitoring/00-namespace.yaml
@@ -97,12 +98,33 @@ grafana: ## port-forward Grafana to http://localhost:3000
 	fi
 	@echo "Grafana: http://localhost:$(GRAFANA_PORT)  (opens on the WAF overview dashboard)"
 
-stop: pf-stop ## pause the lab: frees RAM, keeps the cluster
-	k3d cluster stop $(CLUSTER)
+##@ Port-forwards and images
 
-start: ## resume a paused lab
-	k3d cluster start $(CLUSTER)
-	@$(MAKE) --no-print-directory up
+pf: ## port-forward the app directly on :8081 (for the no-WAF comparison from the Mac)
+	@if [ -f .pf.pid ] && kill -0 $$(cat .pf.pid) 2>/dev/null; then \
+		echo "port-forward already running"; \
+	else \
+		kubectl -n $(NAMESPACE) port-forward svc/juiceshop 8081:3000 >/dev/null 2>&1 & echo $$! > .pf.pid; \
+		sleep 2; echo "port-forward started on :8081"; \
+	fi
 
-down: pf-stop ## delete the cluster completely
-	k3d cluster delete $(CLUSTER)
+pf-stop: ## stop the port-forwards (app and Grafana)
+	@if [ -f .pf.pid ]; then kill $$(cat .pf.pid) 2>/dev/null || true; rm -f .pf.pid; fi
+	@pkill -f "port-forward svc/juiceshop" 2>/dev/null || true
+	@if [ -f .pf-grafana.pid ]; then kill $$(cat .pf-grafana.pid) 2>/dev/null || true; rm -f .pf-grafana.pid; fi
+	@pkill -f "port-forward svc/grafana" 2>/dev/null || true
+
+pin: ## pin all container images in k8s/ to digests (pulls them, needs Docker)
+	@python3 scripts/pin_images.py
+
+pin-check: ## list images that are not pinned to a digest
+	@python3 scripts/pin_images.py --check
+
+##@ Network policies
+
+netpol-on: ## apply NetworkPolicies: the app is reachable only through the WAF
+	kubectl apply -f k8s/netpol/
+	kubectl -n $(NAMESPACE) get networkpolicy
+
+netpol-off: ## remove NetworkPolicies: direct access to the app is allowed again (experiments)
+	kubectl delete -f k8s/netpol/ --ignore-not-found
