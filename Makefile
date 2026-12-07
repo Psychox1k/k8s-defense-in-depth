@@ -3,7 +3,7 @@ NAMESPACE ?= defense-lab
 GRAFANA_PORT ?= 3000
 
 .PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
-	monitoring-up monitoring-reload monitoring-down grafana stop start down
+	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down
 
 ##@ Lab lifecycle
 
@@ -119,3 +119,12 @@ pin: ## pin all container images in k8s/ to digests (pulls them, needs Docker)
 
 pin-check: ## list images that are not pinned to a digest
 	@python3 scripts/pin_images.py --check
+
+##@ Network policies
+
+netpol-on: ## apply NetworkPolicies: the app is reachable only through the WAF
+	kubectl apply -f k8s/netpol/
+	kubectl -n $(NAMESPACE) get networkpolicy
+
+netpol-off: ## remove NetworkPolicies: direct access to the app is allowed again (experiments)
+	kubectl delete -f k8s/netpol/ --ignore-not-found
