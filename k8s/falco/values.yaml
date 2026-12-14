@@ -1,0 +1,18 @@
+# Falco runtime security (stage 2.1), installed with the official Helm chart.
+# Only the settings that differ from the chart defaults are listed here.
+# Chart: falcosecurity/falco 9.2.2 (Falco 0.45.2). Upgrade by changing FALCO_CHART_VERSION in the Makefile.
+driver:
+  kind: modern_ebpf
+
+
+tty: true
+
+falco:
+  json_output: true
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
