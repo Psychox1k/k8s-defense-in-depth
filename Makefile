@@ -1,9 +1,10 @@
 CLUSTER   ?= defense
 NAMESPACE ?= defense-lab
 GRAFANA_PORT ?= 3000
+FALCO_CHART_VERSION ?= 9.2.2
 
 .PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
-	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down
+	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down falco-up falco-down falco-alerts
 
 ##@ Lab lifecycle
 
@@ -18,7 +19,7 @@ check: ## verify local prerequisites
 
 up: check ## create cluster, deploy app, WAF and attacker pod, open direct port-forward
 	@k3d cluster list 2>/dev/null | grep -q "^$(CLUSTER) " || \
-		k3d cluster create $(CLUSTER) --servers 1 --agents 1 \
+		k3d cluster create $(CLUSTER) --servers 1 --agents 0 \
 			--k3s-arg "--disable=traefik@server:0" \
 			--port "8080:80@loadbalancer" --wait
 	kubectl config use-context k3d-$(CLUSTER)
@@ -128,3 +129,19 @@ netpol-on: ## apply NetworkPolicies: the app is reachable only through the WAF
 
 netpol-off: ## remove NetworkPolicies: direct access to the app is allowed again (experiments)
 	kubectl delete -f k8s/netpol/ --ignore-not-found
+
+##@ Runtime security
+
+falco-up: ## install or upgrade Falco (Helm chart, modern eBPF) into the falco namespace
+	helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update >/dev/null
+	helm upgrade --install falco falcosecurity/falco --namespace falco --create-namespace \
+		--version $(FALCO_CHART_VERSION) -f k8s/falco/values.yaml
+	kubectl -n falco rollout status daemonset/falco --timeout=180s
+
+falco-down: ## uninstall Falco
+	helm uninstall falco --namespace falco --ignore-not-found
+
+falco-alerts: ## show Falco alerts from the last 10 minutes (rule, pod, command)
+	@kubectl -n falco logs -l app.kubernetes.io/name=falco -c falco --since=10m \
+		| grep '"rule"' \
+		| jq -c '{rule, pod: .output_fields."k8s.pod.name", cmd: .output_fields."proc.cmdline"}'
