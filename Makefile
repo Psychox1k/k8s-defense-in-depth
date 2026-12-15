@@ -4,7 +4,8 @@ GRAFANA_PORT ?= 3000
 FALCO_CHART_VERSION ?= 9.2.2
 
 .PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
-	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down falco-up falco-down falco-alerts
+	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down falco-up falco-down falco-alerts \
+	responder responder-reset
 
 ##@ Lab lifecycle
 
@@ -145,3 +146,24 @@ falco-alerts: ## show Falco alerts from the last 10 minutes (rule, pod, command)
 	@kubectl -n falco logs -l app.kubernetes.io/name=falco -c falco --since=10m \
 		| grep '"rule"' \
 		| jq -c '{rule, pod: .output_fields."k8s.pod.name", cmd: .output_fields."proc.cmdline"}'
+
+
+##@ Response
+
+responder: ## run the response prototype: isolate pods attacking the WAF (Ctrl+C to stop)
+	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+	kubectl -n monitoring port-forward svc/loki 3100:3100 >/dev/null 2>&1 & PF=$$!; \
+	trap 'kill $$PF 2>/dev/null' EXIT; sleep 2; \
+	python3 responder/responder.py
+
+responder-reset: ## remove the quarantine label from all lab pods
+	kubectl -n $(NAMESPACE) label pods --all quarantine-
+
+
+attack-swarm: ## distributed attack: scale attackers to N pods (default 3) and attack from all at once
+	kubectl -n $(NAMESPACE) scale deploy/attacker --replicas=$(N)
+	kubectl -n $(NAMESPACE) rollout status deploy/attacker --timeout=120s
+	@NAMESPACE=$(NAMESPACE) bash scripts/attack-swarm.sh
+
+attack-swarm-reset: ## back to one attacker pod
+	kubectl -n $(NAMESPACE) scale deploy/attacker --replicas=1
