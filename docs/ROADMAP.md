@@ -172,7 +172,7 @@ Learn: eBPF basics, Falco rules, NetworkPolicy, CNI and Cilium, Kubernetes RBAC 
 ### 2.1 Falco - `feat/falco` (beta, week 5)
 - [x] First: check if eBPF works in the local VM (one hour); if not, note it and move this to AWS
 - [x] Falco via Helm; default rules: shell in a container, reading sensitive files, unexpected network tools
-- [ ] Falco events to Loki (Alloy, the collector already used for the WAF; no Falcosidekick needed)
+- [x] Falco events to Loki (Alloy, the collector already used for the WAF; no Falcosidekick needed)
 - Demo: `kubectl exec` into the app pod, Falco alert appears in Grafana. Tag `v0.5-runtime`.
 - Thesis: Kubernetes architecture and container threats.
 
