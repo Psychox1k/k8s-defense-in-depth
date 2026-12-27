@@ -170,9 +170,9 @@ Learn: eBPF basics, Falco rules, NetworkPolicy, CNI and Cilium, Kubernetes RBAC 
 - Thesis: IDS/IPS, WAF and runtime security theory.
 
 ### 2.1 Falco - `feat/falco` (beta, week 5)
-- [ ] First: check if eBPF works in the local VM (one hour); if not, note it and move this to AWS
-- [ ] Falco via Helm; default rules: shell in a container, reading sensitive files, unexpected network tools
-- [ ] Falco events to Loki (Falcosidekick)
+- [x] First: check if eBPF works in the local VM (one hour); if not, note it and move this to AWS
+- [x] Falco via Helm; default rules: shell in a container, reading sensitive files, unexpected network tools
+- [ ] Falco events to Loki (Alloy, the collector already used for the WAF; no Falcosidekick needed)
 - Demo: `kubectl exec` into the app pod, Falco alert appears in Grafana. Tag `v0.5-runtime`.
 - Thesis: Kubernetes architecture and container threats.
 
@@ -234,7 +234,7 @@ Learn: event-driven design, FastAPI background tasks, Kubernetes Python client, 
 - Demo: the attacker pod is blocked automatically, alert sent. Tag `v0.9-beta` after the freeze.
 
 ### 4.2b Full response actions - `feat/responder-actions` (after the beta)
-- [ ] Isolate a pod with a NetworkPolicy, label it for investigation
+- [x] Isolate a pod with a NetworkPolicy, label it for investigation (prototype, runs on the Mac)
 - [ ] Responder deployed on AWS, all layers connected
 - Demo: attack blocked automatically, pod isolated, alert sent.
 - Thesis: chapter 5 (implementation).
