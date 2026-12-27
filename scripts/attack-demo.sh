@@ -94,7 +94,7 @@ fi
 
 
 if ! reachable "$WAF"; then
-  echo "${RED}Cannot reach $WAF (mode: $MODE).${RESET} Did you run 'make up'?"
+    echo "${RED}Cannot reach $WAF (mode: $MODE).${RESET} Run 'make up', or 'make responder-reset' if the attacker is quarantined."
   exit 1
 fi
 
