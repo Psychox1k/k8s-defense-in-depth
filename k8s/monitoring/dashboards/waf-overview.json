@@ -1,11 +1,12 @@
 {
   "uid": "waf-overview",
-  "title": "WAF overview (layer 1)",
+  "title": "Security overview (WAF + Falco)",
   "tags": [
     "defense-lab",
-    "waf"
+    "waf",
+    "falco"
   ],
-  "description": "ModSecurity audit log of the WAF pod, collected by Alloy into Loki.",
+  "description": "WAF audit log (ModSecurity) and Falco runtime alerts, collected by Alloy into Loki.",
   "timezone": "browser",
   "editable": true,
   "graphTooltip": 1,
@@ -404,6 +405,40 @@
       }
     },
     {
+      "id": 9,
+      "type": "logs",
+      "title": "Falco alerts (rule | pod | command)",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 100,
+          "expr": "{log_type=\"runtime\"} | json rule=\"rule\", target_pod=\"output_fields[\\\"k8s.pod.name\\\"]\", cmd=\"output_fields[\\\"proc.cmdline\\\"]\" | line_format \"{{.rule}} | {{.target_pod}} | {{.cmd}}\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      }
+    },
+    {
       "id": 8,
       "type": "logs",
       "title": "Latest WAF events",
@@ -415,7 +450,7 @@
         "h": 11,
         "w": 24,
         "x": 0,
-        "y": 20
+        "y": 27
       },
       "targets": [
         {

@@ -16,3 +16,12 @@ resources:
     memory: 256Mi
   limits:
     memory: 512Mi
+
+
+# Alloy reads pod logs through the API server, this is expected.
+customRules:
+  lab-rules.yaml: |-
+    - macro: user_known_contact_k8s_api_server_activities
+      condition: (k8s.ns.name = "monitoring" and proc.name = "alloy")
+      override:
+        condition: replace

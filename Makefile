@@ -137,6 +137,7 @@ falco-up: ## install or upgrade Falco (Helm chart, modern eBPF) into the falco n
 	helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update >/dev/null
 	helm upgrade --install falco falcosecurity/falco --namespace falco --create-namespace \
 		--version $(FALCO_CHART_VERSION) -f k8s/falco/values.yaml
+	kubectl apply -f k8s/falco/alloy-access.yaml
 	kubectl -n falco rollout status daemonset/falco --timeout=180s
 
 falco-down: ## uninstall Falco
