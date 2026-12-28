@@ -3,9 +3,9 @@ NAMESPACE ?= defense-lab
 GRAFANA_PORT ?= 3000
 FALCO_CHART_VERSION ?= 9.2.2
 
-.PHONY: help check up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
+.PHONY: help check up lab-up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
 	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down falco-up falco-down falco-alerts \
-	responder responder-reset
+	responder-up responder-down responder-logs responder-local responder-reset attack-swarm attack-swarm-reset
 
 ##@ Lab lifecycle
 
@@ -27,6 +27,7 @@ up: check ## create cluster, deploy app, WAF and attacker pod, open direct port-
 	kubectl apply -f k8s/base/
 	kubectl apply -f k8s/waf/
 	kubectl apply -f k8s/attacker/
+	kubectl apply -f k8s/netpol/
 	kubectl -n $(NAMESPACE) rollout status deploy/juiceshop --timeout=180s
 	kubectl -n $(NAMESPACE) rollout status deploy/waf --timeout=120s
 	kubectl -n $(NAMESPACE) rollout status deploy/attacker --timeout=120s
@@ -34,9 +35,21 @@ up: check ## create cluster, deploy app, WAF and attacker pod, open direct port-
 	@echo "Ready. Attacks run from inside the cluster: make attack"
 	@echo "From the Mac: through WAF http://localhost:8080  Direct: http://localhost:8081"
 
-status: ## show pods and services (lab and monitoring)
-	kubectl -n $(NAMESPACE) get pods,svc
-	@kubectl get namespace monitoring >/dev/null 2>&1 && kubectl -n monitoring get pods,svc || true
+# Falco goes before monitoring: it brings the RBAC that lets Alloy read its logs.
+lab-up: ## start everything: app, WAF, policies, Falco, monitoring, responder
+	@$(MAKE) --no-print-directory up
+	@$(MAKE) --no-print-directory falco-up
+	@$(MAKE) --no-print-directory monitoring-up
+	@$(MAKE) --no-print-directory responder-up
+	@$(MAKE) --no-print-directory grafana
+	@$(MAKE) --no-print-directory status
+
+status: ## show pods, services and policies of the whole lab
+	kubectl -n $(NAMESPACE) get pods,svc,networkpolicy
+	@for ns in falco monitoring response; do \
+		echo; echo "namespace $$ns:"; \
+		kubectl get namespace $$ns >/dev/null 2>&1 && kubectl -n $$ns get pods || echo "  not installed"; \
+	done
 
 stop: pf-stop ## pause the lab: frees RAM, keeps the cluster
 	k3d cluster stop $(CLUSTER)
@@ -151,10 +164,37 @@ falco-alerts: ## show Falco alerts from the last 10 minutes (rule, pod, command)
 
 ##@ Response
 
-responder: ## run the response prototype: isolate pods attacking the WAF (Ctrl+C to stop)
+responder-up: ## deploy the responder into the cluster (namespace response), or update it
+	kubectl apply -f k8s/responder/
+	@kubectl -n response create configmap responder-code \
+		--from-file=responder/responder.py --dry-run=client -o yaml | kubectl apply -f -
+	@if [ -f .env ]; then \
+		set -a; . ./.env; set +a; \
+		kubectl -n response create secret generic responder-telegram \
+			--from-literal=TELEGRAM_TOKEN="$$TELEGRAM_TOKEN" \
+			--from-literal=TELEGRAM_CHAT_ID="$$TELEGRAM_CHAT_ID" \
+			--from-literal=GRAFANA_URL="$$GRAFANA_URL" \
+			--dry-run=client -o yaml | kubectl apply -f -; \
+	else \
+		echo "No .env file: the responder will work without Telegram messages"; \
+	fi
+	kubectl -n response rollout restart deploy/responder
+	kubectl -n response rollout status deploy/responder --timeout=120s
+
+responder-down: ## remove the responder from the cluster
+	kubectl delete -f k8s/responder/ --ignore-not-found
+
+responder-logs: ## follow the responder log (Ctrl+C to stop)
+	kubectl -n response logs deploy/responder -f
+
+responder-local: ## debug: run the responder on the Mac instead of the cluster (Ctrl+C to stop)
+	@if kubectl -n response get deploy/responder >/dev/null 2>&1; then \
+		echo "The responder already runs in the cluster. Run 'make responder-down' first, two would send duplicate alerts."; exit 1; \
+	fi
 	@if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
 	kubectl -n monitoring port-forward svc/loki 3100:3100 >/dev/null 2>&1 & PF=$$!; \
-	trap 'kill $$PF 2>/dev/null' EXIT; sleep 2; \
+	kubectl proxy --port=8001 >/dev/null 2>&1 & PX=$$!; \
+	trap 'kill $$PF $$PX 2>/dev/null' EXIT; sleep 2; \
 	python3 responder/responder.py
 
 responder-reset: ## remove the quarantine label from all lab pods

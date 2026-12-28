@@ -1,97 +1,158 @@
 #!/usr/bin/env python3
-"""Response prototype: isolate pods that keep attacking the WAF.
+"""Responder: isolate suspicious pods automatically.
 
-Every few seconds it asks Loki how many requests the WAF blocked (403) or
-rate limited (429) per client IP in the last minute. When an IP goes over
-the threshold, it finds the pod with that IP and labels it quarantine=true.
-The NetworkPolicy "quarantine" then cuts all traffic of that pod.
+Every few seconds it asks Loki for two signals:
+- WAF: client IPs with several blocked (403) or rate limited (429) requests,
+- Falco: containers in which a shell was opened.
+Lab pods are labelled quarantine=true, and the NetworkPolicy "quarantine" cuts
+all their traffic. The WAF and pods outside the lab only raise an alert.
 
-Runs on the Mac for now: Loki through a port-forward, the cluster through kubectl.
+It runs as a pod (make responder-up) and talks to the Kubernetes API with its own
+ServiceAccount. For debugging it also runs on the Mac (make responder-local), where
+kubectl port-forward and kubectl proxy give it access to Loki and to the API.
 """
 import json
 import os
-import subprocess
+import ssl
 import time
 import urllib.parse
 import urllib.request
 import urllib.error
 
-LOKI = "http://localhost:3100"
+LOKI = os.environ.get("LOKI_URL", "http://localhost:3100")
+K8S_API = os.environ.get("K8S_API", "http://localhost:8001")   # default: kubectl proxy
+SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"       # token and CA, mounted into every pod
 THRESHOLD = 3      # blocked requests from one IP within WINDOW
 WINDOW = "1m"
 INTERVAL = 5       # seconds between checks
-GRAFANA_URL = os.environ.get("GRAFANA_URL", "http://localhost:3000")
+COOLDOWN = 90      # seconds before the same source can trigger again (longer than WINDOW)
+GRAFANA_URL = os.environ.get("GRAFANA_URL") or "http://localhost:3000"
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-QUERY = (
+LAB_NAMESPACE = "defense-lab"   # the only namespace where the responder may change pods
+PROTECTED_APPS = {"waf"}        # never isolated: without the WAF the whole site is down
+
+WAF_QUERY = (
     'sum by (client_ip) (count_over_time('
     '{namespace="defense-lab", app="waf", log_type="audit"} '
     '| json client_ip="transaction.client_ip", status="transaction.response.http_code" '
     f'| status=~"403|429" [{WINDOW}]))'
 )
 
+SHELL_QUERY = (
+    'sum by (target_ns, target_pod) (count_over_time('
+    '{app="falco", log_type="runtime"} '
+    '| json rule="rule", target_ns="output_fields[\\"k8s.ns.name\\"]", '
+    'target_pod="output_fields[\\"k8s.pod.name\\"]" '
+    f'| rule="Terminal shell in container" [{WINDOW}]))'
+)
 
-def blocked_counts():
-    """Return {client_ip: number of blocked requests} from Loki."""
-    url = f"{LOKI}/loki/api/v1/query?" + urllib.parse.urlencode({"query": QUERY})
+
+def loki(query):
+    """Run an instant LogQL query, return a list of (labels, value)."""
+    url = f"{LOKI}/loki/api/v1/query?" + urllib.parse.urlencode({"query": query})
     with urllib.request.urlopen(url, timeout=10) as resp:
         data = json.load(resp)
-    return {
-        item["metric"].get("client_ip", ""): float(item["value"][1])
-        for item in data["data"]["result"]
-    }
+    return [(item["metric"], int(float(item["value"][1]))) for item in data["data"]["result"]]
 
 
-def kubectl(*args):
-    return subprocess.run(["kubectl", *args], capture_output=True, text=True, check=True).stdout
+def k8s(method, path, body=None):
+    """Call the Kubernetes API, return the decoded JSON answer."""
+    headers = {"Accept": "application/json"}
+    context = None
+    if K8S_API.startswith("https"):        # inside the cluster: log in as the ServiceAccount
+        with open(f"{SA_DIR}/token") as f:  # read every time, Kubernetes rotates the token
+            headers["Authorization"] = f"Bearer {f.read().strip()}"
+        context = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/merge-patch+json"
+    req = urllib.request.Request(K8S_API + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=10, context=context) as resp:
+        return json.load(resp)
 
 
-def pod_by_ip(ip):
-    """Find (namespace, pod name) for a pod IP, or None."""
-    pods = json.loads(kubectl("get", "pods", "-A", "-o", "json"))["items"]
+def detections():
+    """Collect suspicious pods from both layers as (key, field, value, reason)."""
+    found = []
+    for labels, count in loki(WAF_QUERY):
+        ip = labels.get("client_ip")
+        if ip and count >= THRESHOLD:
+            found.append((f"waf/{ip}", "ip", ip, f"{count} requests blocked by the WAF"))
+    for labels, _ in loki(SHELL_QUERY):
+        pod = (labels.get("target_ns"), labels.get("target_pod"))
+        if all(pod):
+            found.append((f"shell/{pod[0]}/{pod[1]}", "name", pod, "shell opened in the container"))
+    return found
+
+
+def find_pod(pods, field, value):
+    """Find a lab pod by IP or by (namespace, name)."""
     for pod in pods:
-        if pod["status"].get("podIP") == ip:
-            return pod["metadata"]["namespace"], pod["metadata"]["name"]
+        meta = pod["metadata"]
+        if field == "ip" and pod["status"].get("podIP") == value:
+            return pod
+        if field == "name" and (meta["namespace"], meta["name"]) == value:
+            return pod
     return None
 
 
-def quarantine(namespace, name):
-    kubectl("-n", namespace, "label", "pod", name, "quarantine=true", "--overwrite")
+def may_isolate(pod):
+    """Response policy: every lab pod may be isolated, except the protected ones."""
+    return pod["metadata"].get("labels", {}).get("app") not in PROTECTED_APPS
+
+
+def quarantine(name):
+    k8s("PATCH", f"/api/v1/namespaces/{LAB_NAMESPACE}/pods/{name}",
+        {"metadata": {"labels": {"quarantine": "true"}}})
+
+
+def check(handled):
+    """One cycle: detect, decide, act. Returns the lines for the notification."""
+    now = time.time()
+    new = [d for d in detections() if now - handled.get(d[0], 0) > COOLDOWN]
+    if not new:
+        return []
+
+    pods = k8s("GET", f"/api/v1/namespaces/{LAB_NAMESPACE}/pods")["items"]
+    events = []
+    for key, field, value, reason in new:
+        source = value if field == "ip" else "/".join(value)
+        pod = find_pod(pods, field, value)
+        if pod is None:
+            line = f"⚠️ ALERT ONLY {source}: {reason}, not a lab pod"
+        elif not may_isolate(pod):
+            line = f"⚠️ ALERT ONLY {pod['metadata']['name']}: {reason}, protected, check it manually"
+        else:
+            quarantine(pod["metadata"]["name"])
+            line = f"🚨 ISOLATED {pod['metadata']['name']}: {reason}"
+        handled[key] = now      # only after the action worked, otherwise it is retried
+        print(f"{time.strftime('%H:%M:%S')}  {line}", flush=True)
+        events.append(line)
+    return events
 
 
 def main():
-    handled = set()
-    print(f"Responder: isolating pods with {THRESHOLD}+ blocked requests in {WINDOW}. Ctrl+C to stop.")
+    handled = {}
+    print(f"Responder: WAF blocks ({THRESHOLD}+ in {WINDOW}) and shells in containers.", flush=True)
     while True:
-        isolated = []                      # pods isolated in this cycle
         try:
-            for ip, count in blocked_counts().items():
-                if count < THRESHOLD or ip in handled:
-                    continue
-                handled.add(ip)
-                target = pod_by_ip(ip)
-                now = time.strftime("%H:%M:%S")
-                if target is None:
-                    print(f"{now}  {ip}: {int(count)} blocked requests, no pod with this IP")
-                    continue
-                quarantine(*target)
-                print(f"{now}  ISOLATED {target[0]}/{target[1]} ({ip}): {int(count)} blocked requests")
-                isolated.append(f"{target[1]} ({ip}, {int(count)} blocked)")
-        except Exception as err:   # keep running if Loki or kubectl is briefly unavailable
-            print(f"{time.strftime('%H:%M:%S')}  error: {err}")
+            events = check(handled)
+        except Exception as err:   # keep running if Loki or the API is briefly unavailable
+            print(f"{time.strftime('%H:%M:%S')}  error: {err}", flush=True)
+            events = []
 
-        if isolated:                       # one message per cycle, however many pods
-            shown = isolated[:10]
-            more = f"\n...and {len(isolated) - 10} more" if len(isolated) > 10 else ""
+        if events:                 # one message per cycle, however many pods
+            more = f"\n...and {len(events) - 10} more" if len(events) > 10 else ""
             notify(
-                f"🚨 {len(isolated)} pod(s) isolated at {time.strftime('%H:%M:%S')}\n"
-                + "\n".join(f"• {p}" for p in shown) + more
-                + f"\nReason: {THRESHOLD}+ requests blocked by the WAF in {WINDOW}.",
+                "\n".join(events[:10]) + more,
                 link=f"{GRAFANA_URL}/d/waf-overview?from=now-15m&to=now",
             )
         time.sleep(INTERVAL)
+
 
 def notify(text, link=None):
     """Send a Telegram message, with an "Open in Grafana" button if a link is given."""
@@ -109,9 +170,10 @@ def notify(text, link=None):
             # Telegram rejects some button URLs (for example localhost): send the link as text
             notify(f"{text}\nGrafana: {link}")
         else:
-            print(f"telegram error: {err}")
+            print(f"telegram error: {err}", flush=True)
     except Exception as err:   # a failed alert must never stop the isolation
-        print(f"telegram error: {err}")
+        print(f"telegram error: {err}", flush=True)
+
 
 if __name__ == "__main__":
     try:

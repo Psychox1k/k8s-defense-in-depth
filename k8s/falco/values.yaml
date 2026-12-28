@@ -18,10 +18,12 @@ resources:
     memory: 512Mi
 
 
-# Alloy reads pod logs through the API server, this is expected.
+# These two talk to the API server as part of their job: Alloy reads pod logs, the responder isolates pods.
 customRules:
   lab-rules.yaml: |-
     - macro: user_known_contact_k8s_api_server_activities
-      condition: (k8s.ns.name = "monitoring" and proc.name = "alloy")
+      condition: >
+        ((k8s.ns.name = "monitoring" and proc.name = "alloy")
+        or (k8s.ns.name = "response" and proc.name = "python3"))
       override:
         condition: replace
