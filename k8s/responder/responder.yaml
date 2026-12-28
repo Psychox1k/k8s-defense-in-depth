@@ -1,0 +1,114 @@
+# Responder (stage 4.2): isolates suspicious lab pods automatically.
+#
+# The code comes from responder/responder.py through a ConfigMap (created by `make responder-up`),
+# so no own image and no registry are needed: the script uses only the Python standard library.
+# The Telegram token comes from .env through the Secret "responder-telegram", it is never in git.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: response
+  labels:
+    app.kubernetes.io/part-of: k8s-defense-in-depth
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: responder
+  namespace: response
+---
+# Least privilege: only pods, only in defense-lab, no create, delete or exec.
+# "patch" is needed to add the quarantine label. RBAC cannot limit it to labels only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: responder
+  namespace: defense-lab
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: responder
+  namespace: defense-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: responder
+subjects:
+  - kind: ServiceAccount
+    name: responder
+    namespace: response
+---
+# Nobody needs to connect to the responder, it only makes outgoing requests.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: response
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: responder
+  namespace: response
+  labels:
+    app: responder
+spec:
+  replicas: 1            # one instance only, two would send duplicate alerts
+  strategy:
+    type: Recreate       # stop the old pod before the new one starts
+  selector:
+    matchLabels:
+      app: responder
+  template:
+    metadata:
+      labels:
+        app: responder
+    spec:
+      serviceAccountName: responder
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: responder
+          image: python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e  # pinned from python:3.13-alpine on 2026-12-28
+          command: ["python3", "-u", "/app/responder.py"]
+          env:
+            - name: LOKI_URL
+              value: http://loki.monitoring.svc:3100
+            - name: K8S_API
+              value: https://kubernetes.default.svc
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          envFrom:
+            - secretRef:
+                name: responder-telegram
+                optional: true     # without the Secret it still isolates, but sends no messages
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 96Mi
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: responder-code

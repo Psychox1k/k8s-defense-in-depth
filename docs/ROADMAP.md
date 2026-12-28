@@ -225,16 +225,16 @@ Learn: event-driven design, FastAPI background tasks, Kubernetes Python client, 
 - [ ] FastAPI service, endpoints for WAF, Suricata and Falco events
 - [ ] Common event model (source, time, IP, pod, severity, rule), pytest
 - [ ] Correlation rules (N WAF hits from one IP in a window; scan followed by exploit; shell in pod)
-- [ ] Alert-only mode, Telegram notifications (bot token in a Kubernetes Secret, never in git)
+- [x] Alert-only mode (WAF, other namespaces), Telegram notifications (bot token in a Kubernetes Secret, never in git)
 - Demo: an attack chain produces one high-priority Telegram alert.
 
 ### 4.2a Minimal response - `feat/responder-block` (beta, week 7)
 - [ ] Block an IP on nginx (deny list via ConfigMap and reload, with expiry)
-- [ ] Service account with minimal RBAC permissions for the responder
+- [x] Service account with minimal RBAC permissions for the responder
 - Demo: the attacker pod is blocked automatically, alert sent. Tag `v0.9-beta` after the freeze.
 
 ### 4.2b Full response actions - `feat/responder-actions` (after the beta)
-- [x] Isolate a pod with a NetworkPolicy, label it for investigation (prototype, runs on the Mac)
+- [x] Isolate a pod with a NetworkPolicy, label it for investigation
 - [ ] Responder deployed on AWS, all layers connected
 - Demo: attack blocked automatically, pod isolated, alert sent.
 - Thesis: chapter 5 (implementation).
