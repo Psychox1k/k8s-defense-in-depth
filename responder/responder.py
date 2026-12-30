@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Responder: isolate suspicious pods automatically.
 
-Every few seconds it asks Loki for two signals:
+Every few seconds it asks Loki for three signals:
 - WAF: client IPs with several blocked (403) or rate limited (429) requests,
-- Falco: containers in which a shell was opened.
+- Falco: containers in which a shell was opened,
+- Suricata: pods that scan ports inside the cluster.
 Lab pods are labelled quarantine=true, and the NetworkPolicy "quarantine" cuts
 all their traffic. The WAF and pods outside the lab only raise an alert.
 
@@ -49,6 +50,13 @@ SHELL_QUERY = (
     f'| rule="Terminal shell in container" [{WINDOW}]))'
 )
 
+SCAN_QUERY = (
+    'sum by (src) (count_over_time('
+    '{app="suricata", log_type="network"} '
+    '| json signature="alert.signature", src="src_ip" '
+    f'| signature="LAB port scan inside the cluster" [{WINDOW}]))'
+)
+
 
 def loki(query):
     """Run an instant LogQL query, return a list of (labels, value)."""
@@ -76,7 +84,7 @@ def k8s(method, path, body=None):
 
 
 def detections():
-    """Collect suspicious pods from both layers as (key, field, value, reason)."""
+    """Collect suspicious pods from all layers as (key, field, value, reason)."""
     found = []
     for labels, count in loki(WAF_QUERY):
         ip = labels.get("client_ip")
@@ -86,6 +94,10 @@ def detections():
         pod = (labels.get("target_ns"), labels.get("target_pod"))
         if all(pod):
             found.append((f"shell/{pod[0]}/{pod[1]}", "name", pod, "shell opened in the container"))
+    for labels, _ in loki(SCAN_QUERY):
+        ip = labels.get("src")
+        if ip:
+            found.append((f"scan/{ip}", "ip", ip, "port scan seen by Suricata"))
     return found
 
 
@@ -137,7 +149,7 @@ def check(handled):
 
 def main():
     handled = {}
-    print(f"Responder: WAF blocks ({THRESHOLD}+ in {WINDOW}) and shells in containers.", flush=True)
+    print(f"Responder: WAF blocks ({THRESHOLD}+ in {WINDOW}), shells in containers, port scans.", flush=True)
     while True:
         try:
             events = check(handled)

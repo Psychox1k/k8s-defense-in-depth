@@ -27,3 +27,8 @@ customRules:
         or (k8s.ns.name = "response" and proc.name = "python3"))
       override:
         condition: replace
+    # Suricata opens a raw packet socket to listen to the network, this is its job.
+    - rule: Packet socket created in container
+      condition: and not k8s.ns.name = "suricata"
+      override:
+        condition: append

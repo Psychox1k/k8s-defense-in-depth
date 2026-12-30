@@ -1,0 +1,68 @@
+%YAML 1.1
+---
+# Suricata as a passive sensor (IDS): it listens on the pod bridge and never blocks anything.
+# Only the settings this lab needs, everything else keeps the Suricata defaults.
+vars:
+  address-groups:
+    HOME_NET: "[10.42.0.0/16]"      # k3s pod network
+    NODE: "[10.42.0.1/32]"          # the node on the bridge: kubelet health checks come from here
+    EXTERNAL_NET: "any"
+  port-groups:
+    # Ports the pods really use: app and Grafana, WAF, Loki, Alloy, DNS
+    LAB_PORTS: "[3000,8080,3100,12345,53]"
+    HTTP_PORTS: "[3000,8080]"
+
+default-rule-path: /etc/suricata-lab
+rule-files:
+  - lab.rules
+classification-file: /etc/suricata-lab/classification.config
+
+default-log-dir: /var/log/suricata
+
+# Alerts as JSON lines on stdout: `kubectl logs` shows them and Alloy sends them to Loki.
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: /dev/stdout
+      types:
+        - alert
+
+stats:
+  enabled: no
+
+logging:
+  default-log-level: notice
+  outputs:
+    - console:
+        enabled: yes
+
+af-packet:
+  - interface: cni0
+    cluster-id: 99
+    cluster-type: cluster_flow
+    defrag: yes
+    use-mmap: yes
+    tpacket-v3: yes
+    block-size: 262144              # packets between pods can be up to 64 KB, bigger than on a real wire
+    ring-size: 2048
+
+app-layer:
+  protocols:
+    http:
+      enabled: yes
+
+# Small limits: one node, little traffic
+flow:
+  memcap: 32mb
+  hash-size: 8192
+  prealloc: 1000
+stream:
+  memcap: 32mb
+  checksum-validation: no           # inside one machine checksums are left empty on purpose
+  reassembly:
+    memcap: 64mb
+    depth: 1mb
+threading:
+  set-cpu-affinity: no
+  detect-thread-ratio: 1.0

@@ -57,12 +57,12 @@ data:
   config.alloy: |
     // Pipeline: discover pods -> name the labels -> follow logs -> classify -> send to Loki.
 
-    // Find the pods of the lab and Falco namespaces through the Kubernetes API.
+    // 1. Find the pods of the lab, Falco and Suricata namespaces through the Kubernetes API.
     discovery.kubernetes "pods" {
       role = "pod"
 
       namespaces {
-        names = ["defense-lab", "falco"]
+        names = ["defense-lab", "falco", "suricata"]
       }
     }
 
@@ -138,6 +138,17 @@ data:
         stage.static_labels {
           values = {
             log_type = "runtime",
+          }
+        }
+      }
+
+      // Suricata alerts are JSON lines with event_type "alert".
+      stage.match {
+        selector = `{app="suricata"} |= "\"event_type\":\"alert\""`
+
+        stage.static_labels {
+          values = {
+            log_type = "network",
           }
         }
       }

@@ -5,7 +5,7 @@ FALCO_CHART_VERSION ?= 9.2.2
 
 .PHONY: help check up lab-up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
 	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down falco-up falco-down falco-alerts \
-	responder-up responder-down responder-logs responder-local responder-reset attack-swarm attack-swarm-reset
+	suricata-up suricata-down suricata-alerts scan responder-up responder-down responder-logs responder-local responder-reset attack-swarm attack-swarm-reset
 
 ##@ Lab lifecycle
 
@@ -35,10 +35,11 @@ up: check ## create cluster, deploy app, WAF and attacker pod, open direct port-
 	@echo "Ready. Attacks run from inside the cluster: make attack"
 	@echo "From the Mac: through WAF http://localhost:8080  Direct: http://localhost:8081"
 
-# Falco goes before monitoring: it brings the RBAC that lets Alloy read its logs.
-lab-up: ## start everything: app, WAF, policies, Falco, monitoring, responder
+# Falco and Suricata go before monitoring: they bring the RBAC that lets Alloy read their logs.
+lab-up: ## start everything: app, WAF, policies, Falco, Suricata, monitoring, responder
 	@$(MAKE) --no-print-directory up
 	@$(MAKE) --no-print-directory falco-up
+	@$(MAKE) --no-print-directory suricata-up
 	@$(MAKE) --no-print-directory monitoring-up
 	@$(MAKE) --no-print-directory responder-up
 	@$(MAKE) --no-print-directory grafana
@@ -46,7 +47,7 @@ lab-up: ## start everything: app, WAF, policies, Falco, monitoring, responder
 
 status: ## show pods, services and policies of the whole lab
 	kubectl -n $(NAMESPACE) get pods,svc,networkpolicy
-	@for ns in falco monitoring response; do \
+	@for ns in falco suricata monitoring response; do \
 		echo; echo "namespace $$ns:"; \
 		kubectl get namespace $$ns >/dev/null 2>&1 && kubectl -n $$ns get pods || echo "  not installed"; \
 	done
@@ -68,6 +69,9 @@ attack: ## run the demo attacks from the attacker pod, directly and through the 
 
 attack-local: ## same attacks, sent from the Mac through the port-forwards
 	@MODE=local bash scripts/attack-demo.sh
+
+scan: ## port scan and WAF bypass attempt from the attacker pod (seen by Suricata, not by the WAF)
+	@NAMESPACE=$(NAMESPACE) bash scripts/scan-demo.sh
 
 attacker-shell: ## open a shell in the attacker pod
 	kubectl -n $(NAMESPACE) exec -it deploy/attacker -- sh
@@ -161,6 +165,23 @@ falco-alerts: ## show Falco alerts from the last 10 minutes (rule, pod, command)
 		| grep '"rule"' \
 		| jq -c '{rule, pod: .output_fields."k8s.pod.name", cmd: .output_fields."proc.cmdline"}'
 
+
+##@ Network security
+
+suricata-up: ## deploy Suricata (network IDS on the pod bridge), or update its config and rules
+	kubectl apply -f k8s/suricata/
+	kubectl -n suricata create configmap suricata-config \
+		--from-file=k8s/suricata/config/ --dry-run=client -o yaml | kubectl apply -f -
+	kubectl -n suricata rollout restart daemonset/suricata
+	kubectl -n suricata rollout status daemonset/suricata --timeout=180s
+
+suricata-down: ## remove Suricata
+	kubectl delete -f k8s/suricata/ --ignore-not-found
+
+suricata-alerts: ## show Suricata alerts from the last 10 minutes (signature, source, target)
+	@kubectl -n suricata logs daemonset/suricata --since=10m \
+		| grep '"event_type":"alert"' \
+		| jq -c '{signature: .alert.signature, src: .src_ip, dst: .dest_ip, port: .dest_port}'
 
 ##@ Response
 

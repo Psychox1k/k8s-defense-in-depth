@@ -1,12 +1,13 @@
 {
   "uid": "waf-overview",
-  "title": "Security overview (WAF + Falco)",
+  "title": "Security overview (WAF + Falco + Suricata)",
   "tags": [
     "defense-lab",
     "waf",
-    "falco"
+    "falco",
+    "suricata"
   ],
-  "description": "WAF audit log (ModSecurity) and Falco runtime alerts, collected by Alloy into Loki.",
+  "description": "WAF audit log, Falco runtime alerts and Suricata network alerts, collected by Alloy into Loki.",
   "timezone": "browser",
   "editable": true,
   "graphTooltip": 1,
@@ -439,6 +440,40 @@
       }
     },
     {
+      "id": 10,
+      "type": "logs",
+      "title": "Suricata alerts (signature | from | to)",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 100,
+          "expr": "{log_type=\"network\"} | json signature=\"alert.signature\", src=\"src_ip\", dst=\"dest_ip\", port=\"dest_port\" | line_format \"{{.signature}} | {{.src}} | {{.dst}}:{{.port}}\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      }
+    },
+    {
       "id": 8,
       "type": "logs",
       "title": "Latest WAF events",
@@ -450,7 +485,7 @@
         "h": 11,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 34
       },
       "targets": [
         {
