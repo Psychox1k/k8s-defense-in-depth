@@ -4,7 +4,7 @@ GRAFANA_PORT ?= 3000
 FALCO_CHART_VERSION ?= 9.2.2
 
 .PHONY: help check up lab-up waf-reload attack attack-local attacker-shell pin pin-check logs status pf pf-stop \
-	monitoring-up monitoring-reload monitoring-down grafana netpol-on netpol-off stop start down falco-up falco-down falco-alerts \
+	monitoring-up monitoring-reload monitoring-down grafana prometheus netpol-on netpol-off stop start down falco-up falco-down falco-alerts \
 	suricata-up suricata-down suricata-alerts scan responder-up responder-down responder-logs responder-local responder-reset attack-swarm attack-swarm-reset
 
 ##@ Lab lifecycle
@@ -88,24 +88,25 @@ waf-reload: ## apply WAF config changes (exclusions, rate limit, env) and restar
 
 ##@ Monitoring
 
-monitoring-up: ## deploy Loki, Alloy and Grafana into the monitoring namespace
+monitoring-up: ## deploy Loki, Alloy, Prometheus and Grafana into the monitoring namespace
 	kubectl apply -f k8s/monitoring/00-namespace.yaml
 	kubectl -n monitoring create configmap grafana-dashboards \
 		--from-file=k8s/monitoring/dashboards/ --dry-run=client -o yaml | kubectl apply -f -
 	kubectl apply -f k8s/monitoring/
 	kubectl -n monitoring rollout status deploy/loki --timeout=180s
 	kubectl -n monitoring rollout status deploy/alloy --timeout=120s
+	kubectl -n monitoring rollout status deploy/prometheus --timeout=180s
 	kubectl -n monitoring rollout status deploy/grafana --timeout=180s
 	@echo "Monitoring is up. Open Grafana with: make grafana"
 
-monitoring-reload: ## apply monitoring config changes and restart Loki, Alloy and Grafana
+monitoring-reload: ## apply monitoring config changes and restart Loki, Alloy, Prometheus and Grafana
 	@$(MAKE) --no-print-directory monitoring-up
-	kubectl -n monitoring rollout restart deploy/loki deploy/alloy deploy/grafana
+	kubectl -n monitoring rollout restart deploy/loki deploy/alloy deploy/prometheus deploy/grafana
 	kubectl -n monitoring rollout status deploy/loki --timeout=180s
 	kubectl -n monitoring rollout status deploy/alloy --timeout=120s
 	kubectl -n monitoring rollout status deploy/grafana --timeout=180s
 
-monitoring-down: ## remove the monitoring stack (collected logs are deleted)
+monitoring-down: ## remove the monitoring stack (collected logs and metrics are deleted)
 	kubectl delete -f k8s/monitoring/ --ignore-not-found
 
 grafana: ## port-forward Grafana to http://localhost:3000
@@ -116,6 +117,10 @@ grafana: ## port-forward Grafana to http://localhost:3000
 		sleep 2; \
 	fi
 	@echo "Grafana: http://localhost:$(GRAFANA_PORT)  (opens on the WAF overview dashboard)"
+
+prometheus: ## port-forward the Prometheus UI to http://localhost:9090 (Ctrl+C to stop)
+	@echo "Prometheus: http://localhost:9090  (Status -> Target health shows if scraping works)"
+	@kubectl -n monitoring port-forward svc/prometheus 9090:9090 >/dev/null
 
 ##@ Port-forwards and images
 
