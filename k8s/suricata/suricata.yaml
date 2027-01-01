@@ -1,0 +1,91 @@
+# Suricata (stage 3.3a): network intrusion detection on the node.
+#
+# A DaemonSet runs one sensor per node. It uses the network of the node (hostNetwork) and listens
+# on cni0, the bridge that connects the pods, so it sees all pod-to-pod traffic. It only watches,
+# blocking stays with the WAF, the NetworkPolicies and the responder.
+#
+# Configuration and rules: k8s/suricata/config/, loaded as a ConfigMap by `make suricata-up`.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: suricata
+  labels:
+    app.kubernetes.io/part-of: k8s-defense-in-depth
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: suricata
+  namespace: suricata
+  labels:
+    app: suricata
+spec:
+  minReadySeconds: 15      # a sensor that crashes right after the start must not count as ready
+  selector:
+    matchLabels:
+      app: suricata
+  template:
+    metadata:
+      labels:
+        app: suricata
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false      # it never talks to the Kubernetes API
+      containers:
+        - name: suricata
+          image: jasonish/suricata@sha256:d9c4e269b2b461f7dad9a4a69ca5d94e41abaa05524e48e2aac3f837b1a169e4  # pinned from jasonish/suricata:8.0 on 2026-12-28
+          command: ["suricata", "-c", "/etc/suricata-lab/suricata.yaml", "--af-packet=cni0"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_ADMIN", "NET_RAW", "SYS_NICE"]   # listen to raw packets, nothing more
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/suricata-lab
+              readOnly: true
+            # In the image these folders belong to the user "suricata". Without the DAC_OVERRIDE
+            # capability root cannot write there, so they are replaced with empty volumes.
+            - name: log
+              mountPath: /var/log/suricata
+            - name: run
+              mountPath: /var/run/suricata
+      volumes:
+        - name: config
+          configMap:
+            name: suricata-config
+        - name: log
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+---
+# Lets Alloy (monitoring namespace) read the Suricata logs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: alloy-log-reader
+  namespace: suricata
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: alloy-log-reader
+  namespace: suricata
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: alloy-log-reader
+subjects:
+  - kind: ServiceAccount
+    name: alloy
+    namespace: monitoring

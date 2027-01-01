@@ -193,9 +193,9 @@ Learn: eBPF basics, Falco rules, NetworkPolicy, CNI and Cilium, Kubernetes RBAC 
 Learn: Suricata, Terraform, AWS VPC and security groups, Ansible roles, VPC Traffic Mirroring.
 
 ### 3.3a Suricata on k3d - `feat/suricata-local` (beta, week 6)
-- [ ] Suricata as a DaemonSet on the node, ET Open rules, `eve.json` to Loki
-- [ ] A few own rules for the lab scenarios (for example a scan from the attacker pod)
-- [ ] Grafana dashboard with all layers on one screen
+- [x] Suricata as a DaemonSet on the node, alerts to Loki (own rules, ET Open not included yet)
+- [x] A few own rules for the lab scenarios (for example a scan from the attacker pod)
+- [x] Grafana dashboard with all layers on one screen
 - Demo: scan and web attacks from the attacker pod seen by several layers. Tag `v0.6-network`.
 - Thesis: chapter 4 (architecture and design).
 

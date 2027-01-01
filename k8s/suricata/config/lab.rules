@@ -1,0 +1,20 @@
+# Own Suricata rules for the lab. Own rules use sid 1000000 and higher.
+# Format: action protocol source port -> destination port (options)
+
+# 1. Port scan: many connection attempts from one pod to ports nobody uses here.
+#    flags:S,12 = only the first packet of a connection; one alert per source per minute.
+alert tcp [$HOME_NET,!$NODE] any -> $HOME_NET !$LAB_PORTS (msg:"LAB port scan inside the cluster"; flags:S,12; flow:stateless,to_server; threshold:type both, track by_src, count 15, seconds 60; classtype:attempted-recon; sid:1000001; rev:1;)
+
+# 2. NetworkPolicy rejected a connection. The policy itself writes no log, but the node answers
+#    the sender with an ICMP "port unreachable" packet, and that packet is visible here.
+alert icmp any any -> [$HOME_NET,!$NODE] any (msg:"LAB connection rejected by NetworkPolicy"; itype:3; icode:3; threshold:type limit, track by_dst, count 1, seconds 60; classtype:policy-violation; sid:1000002; rev:1;)
+
+# 3. A request that reached the app without going through the WAF (the WAF always adds X-Forwarded-For).
+alert http [$HOME_NET,!$NODE] any -> $HOME_NET 3000 (msg:"LAB direct request to the app, WAF bypassed"; flow:established,to_server; http.header_names; content:!"X-Forwarded-For"; nocase; threshold:type limit, track by_src, count 1, seconds 60; classtype:policy-violation; sid:1000003; rev:1;)
+
+# 4. SQL injection in the URL, seen on the network independently of the WAF.
+#    The quote and the spaces can arrive plain or URL-encoded (%27, %20, +).
+alert http [$HOME_NET,!$NODE] any -> $HOME_NET $HTTP_PORTS (msg:"LAB SQL injection in the URL"; flow:established,to_server; http.uri; pcre:"/(\x27|%27)(\s|%20|\+)*(or|and|union)(\s|%20|\+)/i"; threshold:type limit, track by_src, count 1, seconds 60; classtype:web-application-attack; sid:1000004; rev:1;)
+
+# 5. Default names of attack tools in the User-Agent header.
+alert http any any -> $HOME_NET $HTTP_PORTS (msg:"LAB attack tool in User-Agent"; flow:established,to_server; http.user_agent; pcre:"/(sqlmap|nikto|nmap|hydra|gobuster)/i"; threshold:type limit, track by_src, count 1, seconds 60; classtype:web-application-attack; sid:1000005; rev:1;)
