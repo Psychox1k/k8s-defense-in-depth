@@ -18,12 +18,13 @@ resources:
     memory: 512Mi
 
 
-# These two talk to the API server as part of their job: Alloy reads pod logs, the responder isolates pods.
+# These talk to the API server as part of their job: Alloy reads pod logs, Prometheus lists the
+# nodes, the responder isolates pods.
 customRules:
   lab-rules.yaml: |-
     - macro: user_known_contact_k8s_api_server_activities
       condition: >
-        ((k8s.ns.name = "monitoring" and proc.name = "alloy")
+        ((k8s.ns.name = "monitoring" and proc.name in (alloy, prometheus))
         or (k8s.ns.name = "response" and proc.name = "python3"))
       override:
         condition: replace

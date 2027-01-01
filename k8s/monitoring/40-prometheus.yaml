@@ -63,7 +63,7 @@ data:
         static_configs:
           - targets: ["localhost:9090"]
 
-      # CPU, memory and network of every container, from the kubelet (port 10250)
+      # CPU and memory of every container, from the kubelet (port 10250)
       - job_name: cadvisor
         scheme: https
         metrics_path: /metrics/cadvisor
@@ -76,11 +76,41 @@ data:
         relabel_configs:
           - source_labels: [__meta_kubernetes_node_name]
             target_label: node
-        # cAdvisor exposes far more than the lab needs, keep only the metrics we use
         metric_relabel_configs:
+          # cAdvisor exposes far more than the lab needs, keep only the two metrics we use
           - source_labels: [__name__]
-            regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_network_(receive|transmit)_bytes_total
+            regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes
             action: keep
+          # Keep real containers and the root group "/" (the whole node). Everything between
+          # them is a subtotal, adding it up would count the same usage twice.
+          - source_labels: [container, id]
+            regex: "[^;]+;.*|;/"
+            action: keep
+          # Name the protection layer, so that dashboards can simply group by it
+          - {source_labels: [namespace, pod], regex: "defense-lab;waf-.*", target_label: layer, replacement: WAF}
+          - {source_labels: [namespace, pod], regex: "defense-lab;juiceshop-.*", target_label: layer, replacement: Application}
+          - {source_labels: [namespace, pod], regex: "defense-lab;attacker-.*", target_label: layer, replacement: Attacker}
+          - {source_labels: [namespace], regex: falco, target_label: layer, replacement: Falco}
+          - {source_labels: [namespace], regex: suricata, target_label: layer, replacement: Suricata}
+          - {source_labels: [namespace], regex: response, target_label: layer, replacement: Responder}
+          - {source_labels: [namespace], regex: monitoring, target_label: layer, replacement: Monitoring}
+          - {source_labels: [namespace], regex: kube-system, target_label: layer, replacement: Kubernetes}
+          - {source_labels: [container, id], regex: ";/", target_label: layer, replacement: Node total}
+---
+# Metrics survive a restart of the pod: the experiments need results from several days.
+# The "local-path" storage class is built into k3s and keeps the data on the disk of the node.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: monitoring
+  labels:
+    app: prometheus
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -110,11 +140,11 @@ spec:
         fsGroup: 65534         # lets this user write to the data volume
       containers:
         - name: prometheus
-          image: prom/prometheus:v3.13.7
+          image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c  # pinned from prom/prometheus:v3.17.0 on 2027-01-01
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
-            - --storage.tsdb.retention.time=7d
+            - --storage.tsdb.retention.time=30d
             - --storage.tsdb.retention.size=1GB
           ports:
             - containerPort: 9090
@@ -146,7 +176,8 @@ spec:
           configMap:
             name: prometheus-config
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: prometheus-data
 ---
 apiVersion: v1
 kind: Service
